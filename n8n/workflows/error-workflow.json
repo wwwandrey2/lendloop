@@ -1,0 +1,127 @@
+{
+  "name": "LendLoop error handler",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "error-trigger",
+      "name": "Error trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const item = $input.first().json;\nconst workflowName = String(item.workflow?.name || \"unknown-workflow\").slice(0, 80);\nconst executionId = String(item.execution?.id || \"unknown\").slice(0, 80);\nlet message = String(item.execution?.error?.message || \"Workflow failed\");\nmessage = message.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}/gi, \"[redacted-email]\");\nmessage = message.replace(/\\b\\d{3}[-.\\s]?\\d{3}[-.\\s]?\\d{4}\\b/g, \"[redacted-phone]\");\nmessage = message.replace(/\\s+/g, \" \").trim().slice(0, 300) || \"Workflow failed\";\nreturn [{ json: { workflowName, executionId, message } }];"
+      },
+      "id": "scrub-error",
+      "name": "Minimize the alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        260,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "function lendloopSecret() {\n  const fromProcess = typeof process !== \"undefined\" && process.env ? process.env.LENDLOOP_HMAC_SECRET : \"\";\n  return fromProcess || $env.LENDLOOP_HMAC_SECRET || \"\";\n}\nfunction normalize(value) {\n  if (value === null || typeof value !== \"object\") return value;\n  if (Array.isArray(value)) return value.map(normalize);\n  const sorted = {};\n  for (const key of Object.keys(value).sort()) {\n    if (value[key] !== undefined) sorted[key] = normalize(value[key]);\n  }\n  return sorted;\n}\nfunction canonicalize(value) {\n  return JSON.stringify(normalize(value));\n}\nasync function hmacHex(secret, message) {\n  const key = await crypto.subtle.importKey(\n    \"raw\",\n    new TextEncoder().encode(secret),\n    { name: \"HMAC\", hash: \"SHA-256\" },\n    false,\n    [\"sign\"],\n  );\n  const mac = await crypto.subtle.sign(\"HMAC\", key, new TextEncoder().encode(message));\n  return [...new Uint8Array(mac)].map((byte) => byte.toString(16).padStart(2, \"0\")).join(\"\");\n}\nfunction timingSafeEqual(left, right) {\n  if (left.length !== right.length) return false;\n  let diff = 0;\n  for (let index = 0; index < left.length; index += 1) diff |= left.charCodeAt(index) ^ right.charCodeAt(index);\n  return diff === 0;\n}\nconst REPLAY_WINDOW_MS = 5 * 60 * 1000;\nasync function verifyBody(secret, timestamp, signature, body) {\n  if (!secret) return { ok: false, reason: \"missing_secret\" };\n  if (!timestamp || !signature) return { ok: false, reason: \"missing\" };\n  if (!/^\\d+$/.test(String(timestamp))) return { ok: false, reason: \"malformed\" };\n  if (Math.abs(Date.now() - Number(timestamp)) > REPLAY_WINDOW_MS) return { ok: false, reason: \"expired\" };\n  const expected = await hmacHex(secret, String(timestamp) + \".\" + canonicalize(body));\n  if (!timingSafeEqual(expected, String(signature).toLowerCase())) return { ok: false, reason: \"mismatch\" };\n  return { ok: true };\n}\nasync function signBody(secret, body) {\n  const canonical = canonicalize(body);\n  const timestamp = String(Date.now());\n  const signature = await hmacHex(secret, timestamp + \".\" + canonical);\n  return { canonical, timestamp, signature };\n}\nconst item = $input.first().json;\nconst secret = lendloopSecret();\nconst signed = await signBody(secret, item);\nconst base = (typeof process !== \"undefined\" && process.env && process.env.LENDLOOP_CONVEX_SITE_URL) || $env.LENDLOOP_CONVEX_SITE_URL;\nreturn [{ json: { ...signed, url: String(base).replace(/\\/$/, \"\") + \"/n8n/workflow-errors\", workflowName: item.workflowName, executionId: item.executionId } }];"
+      },
+      "id": "sign-error",
+      "name": "Sign error report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$json.url}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "content-type",
+              "value": "application/json"
+            },
+            {
+              "name": "x-lendloop-timestamp",
+              "value": "={{$json.timestamp}}"
+            },
+            {
+              "name": "x-lendloop-signature",
+              "value": "={{$json.signature}}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{$json.canonical}}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "http-error",
+      "name": "Report error",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        760,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 4,
+      "waitBetweenTries": 3000
+    }
+  ],
+  "connections": {
+    "Error trigger": {
+      "main": [
+        [
+          {
+            "node": "Minimize the alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Minimize the alert": {
+      "main": [
+        [
+          {
+            "node": "Sign error report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign error report": {
+      "main": [
+        [
+          {
+            "node": "Report error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC"
+  },
+  "pinData": {}
+}

@@ -1,0 +1,29 @@
+@import "tailwindcss";
+
+@theme inline {
+  --color-paper: #f3eee4;
+  --color-ink: #1c1915;
+  --color-moss: #1e6b4f;
+  --color-moss-deep: #134a36;
+  --color-clay: #8d3b2f;
+  --color-line: #e4d9c6;
+  --color-card: #fffdf8;
+  --color-muted: #6e665b;
+  --color-sand: #ebe3d2;
+  --font-sans: var(--font-source), "Source Sans 3", sans-serif;
+  --font-serif: var(--font-fraunces), Georgia, serif;
+}
+
+body {
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+}
+
+.font-serif {
+  font-family: var(--font-serif);
+}
+
+::selection {
+  background: #d7ebe1;
+}

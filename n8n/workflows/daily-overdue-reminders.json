@@ -1,0 +1,447 @@
+{
+  "name": "LendLoop daily overdue reminders",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "Runs daily at 08:00 UTC. After import, set the error workflow to LendLoop error handler. Use the manual trigger to test.",
+        "height": 180,
+        "width": 300
+      },
+      "id": "note-overdue",
+      "name": "Setup note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 8,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      },
+      "id": "schedule-overdue",
+      "name": "Daily 08:00 UTC",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "manual-overdue",
+      "name": "Manual test",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "function lendloopSecret() {\n  const fromProcess = typeof process !== \"undefined\" && process.env ? process.env.LENDLOOP_HMAC_SECRET : \"\";\n  return fromProcess || $env.LENDLOOP_HMAC_SECRET || \"\";\n}\nfunction normalize(value) {\n  if (value === null || typeof value !== \"object\") return value;\n  if (Array.isArray(value)) return value.map(normalize);\n  const sorted = {};\n  for (const key of Object.keys(value).sort()) {\n    if (value[key] !== undefined) sorted[key] = normalize(value[key]);\n  }\n  return sorted;\n}\nfunction canonicalize(value) {\n  return JSON.stringify(normalize(value));\n}\nasync function hmacHex(secret, message) {\n  const key = await crypto.subtle.importKey(\n    \"raw\",\n    new TextEncoder().encode(secret),\n    { name: \"HMAC\", hash: \"SHA-256\" },\n    false,\n    [\"sign\"],\n  );\n  const mac = await crypto.subtle.sign(\"HMAC\", key, new TextEncoder().encode(message));\n  return [...new Uint8Array(mac)].map((byte) => byte.toString(16).padStart(2, \"0\")).join(\"\");\n}\nfunction timingSafeEqual(left, right) {\n  if (left.length !== right.length) return false;\n  let diff = 0;\n  for (let index = 0; index < left.length; index += 1) diff |= left.charCodeAt(index) ^ right.charCodeAt(index);\n  return diff === 0;\n}\nconst REPLAY_WINDOW_MS = 5 * 60 * 1000;\nasync function verifyBody(secret, timestamp, signature, body) {\n  if (!secret) return { ok: false, reason: \"missing_secret\" };\n  if (!timestamp || !signature) return { ok: false, reason: \"missing\" };\n  if (!/^\\d+$/.test(String(timestamp))) return { ok: false, reason: \"malformed\" };\n  if (Math.abs(Date.now() - Number(timestamp)) > REPLAY_WINDOW_MS) return { ok: false, reason: \"expired\" };\n  const expected = await hmacHex(secret, String(timestamp) + \".\" + canonicalize(body));\n  if (!timingSafeEqual(expected, String(signature).toLowerCase())) return { ok: false, reason: \"mismatch\" };\n  return { ok: true };\n}\nasync function signBody(secret, body) {\n  const canonical = canonicalize(body);\n  const timestamp = String(Date.now());\n  const signature = await hmacHex(secret, timestamp + \".\" + canonical);\n  return { canonical, timestamp, signature };\n}\nconst secret = lendloopSecret();\nconst signed = await signBody(secret, { purpose: \"overdue-scan\" });\nconst base = (typeof process !== \"undefined\" && process.env && process.env.LENDLOOP_CONVEX_SITE_URL) || $env.LENDLOOP_CONVEX_SITE_URL;\nreturn [{ json: { ...signed, url: String(base).replace(/\\/$/, \"\") + \"/n8n/overdue-loans\" } }];"
+      },
+      "id": "sign-scan",
+      "name": "Sign overdue scan",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        260,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$json.url}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "content-type",
+              "value": "application/json"
+            },
+            {
+              "name": "x-lendloop-timestamp",
+              "value": "={{$json.timestamp}}"
+            },
+            {
+              "name": "x-lendloop-signature",
+              "value": "={{$json.signature}}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{$json.canonical}}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "http-scan",
+      "name": "Fetch overdue loans",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        500,
+        80
+      ],
+      "retryOnFail": true,
+      "maxTries": 4,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "function lendloopSecret() {\n  const fromProcess = typeof process !== \"undefined\" && process.env ? process.env.LENDLOOP_HMAC_SECRET : \"\";\n  return fromProcess || $env.LENDLOOP_HMAC_SECRET || \"\";\n}\nfunction normalize(value) {\n  if (value === null || typeof value !== \"object\") return value;\n  if (Array.isArray(value)) return value.map(normalize);\n  const sorted = {};\n  for (const key of Object.keys(value).sort()) {\n    if (value[key] !== undefined) sorted[key] = normalize(value[key]);\n  }\n  return sorted;\n}\nfunction canonicalize(value) {\n  return JSON.stringify(normalize(value));\n}\nasync function hmacHex(secret, message) {\n  const key = await crypto.subtle.importKey(\n    \"raw\",\n    new TextEncoder().encode(secret),\n    { name: \"HMAC\", hash: \"SHA-256\" },\n    false,\n    [\"sign\"],\n  );\n  const mac = await crypto.subtle.sign(\"HMAC\", key, new TextEncoder().encode(message));\n  return [...new Uint8Array(mac)].map((byte) => byte.toString(16).padStart(2, \"0\")).join(\"\");\n}\nfunction timingSafeEqual(left, right) {\n  if (left.length !== right.length) return false;\n  let diff = 0;\n  for (let index = 0; index < left.length; index += 1) diff |= left.charCodeAt(index) ^ right.charCodeAt(index);\n  return diff === 0;\n}\nconst REPLAY_WINDOW_MS = 5 * 60 * 1000;\nasync function verifyBody(secret, timestamp, signature, body) {\n  if (!secret) return { ok: false, reason: \"missing_secret\" };\n  if (!timestamp || !signature) return { ok: false, reason: \"missing\" };\n  if (!/^\\d+$/.test(String(timestamp))) return { ok: false, reason: \"malformed\" };\n  if (Math.abs(Date.now() - Number(timestamp)) > REPLAY_WINDOW_MS) return { ok: false, reason: \"expired\" };\n  const expected = await hmacHex(secret, String(timestamp) + \".\" + canonicalize(body));\n  if (!timingSafeEqual(expected, String(signature).toLowerCase())) return { ok: false, reason: \"mismatch\" };\n  return { ok: true };\n}\nasync function signBody(secret, body) {\n  const canonical = canonicalize(body);\n  const timestamp = String(Date.now());\n  const signature = await hmacHex(secret, timestamp + \".\" + canonical);\n  return { canonical, timestamp, signature };\n}\nconst response = $input.first().json;\nconst secret = lendloopSecret();\nconst headers = $input.first().json.headers || {};\nconst body = response.body && typeof response.body === \"object\" ? response.body : response;\nconst timestamp = headers[\"x-lendloop-timestamp\"] || response.timestamp || \"\";\nconst signature = headers[\"x-lendloop-signature\"] || response.signature || \"\";\nif (timestamp && signature) {\n  const verdict = await verifyBody(secret, timestamp, signature, body);\n  if (!verdict.ok) throw new Error(\"Overdue response failed signature check: \" + verdict.reason);\n}\nconst loans = Array.isArray(body.loans) ? body.loans : [];\nif (loans.length === 0) return [{ json: { skip: true } }];\nreturn loans.map((loan) => ({ json: { skip: false, loanId: loan.loanId, idempotencyKey: loan.idempotencyKey, toolName: loan.toolName, daysOverdue: loan.daysOverdue, hasRecipient: Boolean(loan.notify && loan.notify.email) } }));"
+      },
+      "id": "split-loans",
+      "name": "Verify and split",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        740,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "skip",
+              "leftValue": "={{$json.skip}}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "false",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "if-loans",
+      "name": "Has loans?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        980,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "function lendloopSecret() {\n  const fromProcess = typeof process !== \"undefined\" && process.env ? process.env.LENDLOOP_HMAC_SECRET : \"\";\n  return fromProcess || $env.LENDLOOP_HMAC_SECRET || \"\";\n}\nfunction normalize(value) {\n  if (value === null || typeof value !== \"object\") return value;\n  if (Array.isArray(value)) return value.map(normalize);\n  const sorted = {};\n  for (const key of Object.keys(value).sort()) {\n    if (value[key] !== undefined) sorted[key] = normalize(value[key]);\n  }\n  return sorted;\n}\nfunction canonicalize(value) {\n  return JSON.stringify(normalize(value));\n}\nasync function hmacHex(secret, message) {\n  const key = await crypto.subtle.importKey(\n    \"raw\",\n    new TextEncoder().encode(secret),\n    { name: \"HMAC\", hash: \"SHA-256\" },\n    false,\n    [\"sign\"],\n  );\n  const mac = await crypto.subtle.sign(\"HMAC\", key, new TextEncoder().encode(message));\n  return [...new Uint8Array(mac)].map((byte) => byte.toString(16).padStart(2, \"0\")).join(\"\");\n}\nfunction timingSafeEqual(left, right) {\n  if (left.length !== right.length) return false;\n  let diff = 0;\n  for (let index = 0; index < left.length; index += 1) diff |= left.charCodeAt(index) ^ right.charCodeAt(index);\n  return diff === 0;\n}\nconst REPLAY_WINDOW_MS = 5 * 60 * 1000;\nasync function verifyBody(secret, timestamp, signature, body) {\n  if (!secret) return { ok: false, reason: \"missing_secret\" };\n  if (!timestamp || !signature) return { ok: false, reason: \"missing\" };\n  if (!/^\\d+$/.test(String(timestamp))) return { ok: false, reason: \"malformed\" };\n  if (Math.abs(Date.now() - Number(timestamp)) > REPLAY_WINDOW_MS) return { ok: false, reason: \"expired\" };\n  const expected = await hmacHex(secret, String(timestamp) + \".\" + canonicalize(body));\n  if (!timingSafeEqual(expected, String(signature).toLowerCase())) return { ok: false, reason: \"mismatch\" };\n  return { ok: true };\n}\nasync function signBody(secret, body) {\n  const canonical = canonicalize(body);\n  const timestamp = String(Date.now());\n  const signature = await hmacHex(secret, timestamp + \".\" + canonical);\n  return { canonical, timestamp, signature };\n}\nconst item = $input.first().json;\nconst secret = lendloopSecret();\nconst signed = await signBody(secret, { idempotencyKey: item.idempotencyKey, loanId: item.loanId });\nconst base = (typeof process !== \"undefined\" && process.env && process.env.LENDLOOP_CONVEX_SITE_URL) || $env.LENDLOOP_CONVEX_SITE_URL;\nreturn [{ json: { ...item, ...signed, url: String(base).replace(/\\/$/, \"\") + \"/n8n/reminders/claim\" } }];"
+      },
+      "id": "sign-claim",
+      "name": "Sign claim",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$json.url}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "content-type",
+              "value": "application/json"
+            },
+            {
+              "name": "x-lendloop-timestamp",
+              "value": "={{$json.timestamp}}"
+            },
+            {
+              "name": "x-lendloop-signature",
+              "value": "={{$json.signature}}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{$json.canonical}}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "http-claim",
+      "name": "Claim reminder",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1460,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 4,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const claim = $input.first().json;\nconst outcome = claim.body?.outcome || claim.outcome;\nconst previous = $(\"Sign claim\").item.json;\nif (outcome === \"duplicate\") return [{ json: { send: false, idempotencyKey: previous.idempotencyKey, loanId: previous.loanId } }];\nif (!previous.hasRecipient) throw new Error(\"Reminder is missing a recipient\");\nconst staticData = $getWorkflowStaticData(\"global\");\nconst key = previous.idempotencyKey;\nif (staticData[key]) return [{ json: { send: false, idempotencyKey: key, loanId: previous.loanId } }];\nstaticData[key] = Date.now();\nreturn [{ json: { send: true, idempotencyKey: key, loanId: previous.loanId, status: \"sent\" } }];"
+      },
+      "id": "send-reminder",
+      "name": "Send if claimed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1700,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "function lendloopSecret() {\n  const fromProcess = typeof process !== \"undefined\" && process.env ? process.env.LENDLOOP_HMAC_SECRET : \"\";\n  return fromProcess || $env.LENDLOOP_HMAC_SECRET || \"\";\n}\nfunction normalize(value) {\n  if (value === null || typeof value !== \"object\") return value;\n  if (Array.isArray(value)) return value.map(normalize);\n  const sorted = {};\n  for (const key of Object.keys(value).sort()) {\n    if (value[key] !== undefined) sorted[key] = normalize(value[key]);\n  }\n  return sorted;\n}\nfunction canonicalize(value) {\n  return JSON.stringify(normalize(value));\n}\nasync function hmacHex(secret, message) {\n  const key = await crypto.subtle.importKey(\n    \"raw\",\n    new TextEncoder().encode(secret),\n    { name: \"HMAC\", hash: \"SHA-256\" },\n    false,\n    [\"sign\"],\n  );\n  const mac = await crypto.subtle.sign(\"HMAC\", key, new TextEncoder().encode(message));\n  return [...new Uint8Array(mac)].map((byte) => byte.toString(16).padStart(2, \"0\")).join(\"\");\n}\nfunction timingSafeEqual(left, right) {\n  if (left.length !== right.length) return false;\n  let diff = 0;\n  for (let index = 0; index < left.length; index += 1) diff |= left.charCodeAt(index) ^ right.charCodeAt(index);\n  return diff === 0;\n}\nconst REPLAY_WINDOW_MS = 5 * 60 * 1000;\nasync function verifyBody(secret, timestamp, signature, body) {\n  if (!secret) return { ok: false, reason: \"missing_secret\" };\n  if (!timestamp || !signature) return { ok: false, reason: \"missing\" };\n  if (!/^\\d+$/.test(String(timestamp))) return { ok: false, reason: \"malformed\" };\n  if (Math.abs(Date.now() - Number(timestamp)) > REPLAY_WINDOW_MS) return { ok: false, reason: \"expired\" };\n  const expected = await hmacHex(secret, String(timestamp) + \".\" + canonicalize(body));\n  if (!timingSafeEqual(expected, String(signature).toLowerCase())) return { ok: false, reason: \"mismatch\" };\n  return { ok: true };\n}\nasync function signBody(secret, body) {\n  const canonical = canonicalize(body);\n  const timestamp = String(Date.now());\n  const signature = await hmacHex(secret, timestamp + \".\" + canonical);\n  return { canonical, timestamp, signature };\n}\nconst item = $input.first().json;\nif (!item.send) return [{ json: { ack: false } }];\nconst secret = lendloopSecret();\nconst signed = await signBody(secret, { idempotencyKey: item.idempotencyKey, loanId: item.loanId, status: \"sent\" });\nconst base = (typeof process !== \"undefined\" && process.env && process.env.LENDLOOP_CONVEX_SITE_URL) || $env.LENDLOOP_CONVEX_SITE_URL;\nreturn [{ json: { ...signed, ack: true, url: String(base).replace(/\\/$/, \"\") + \"/n8n/reminders/ack\" } }];"
+      },
+      "id": "sign-reminder-ack",
+      "name": "Sign reminder ack",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1940,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ack",
+              "leftValue": "={{$json.ack}}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "if-ack",
+      "name": "Should write back?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2060,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$json.url}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "content-type",
+              "value": "application/json"
+            },
+            {
+              "name": "x-lendloop-timestamp",
+              "value": "={{$json.timestamp}}"
+            },
+            {
+              "name": "x-lendloop-signature",
+              "value": "={{$json.signature}}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{$json.canonical}}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "http-reminder",
+      "name": "Write reminder",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2300,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 4,
+      "waitBetweenTries": 3000
+    }
+  ],
+  "connections": {
+    "Daily 08:00 UTC": {
+      "main": [
+        [
+          {
+            "node": "Sign overdue scan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual test": {
+      "main": [
+        [
+          {
+            "node": "Sign overdue scan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign overdue scan": {
+      "main": [
+        [
+          {
+            "node": "Fetch overdue loans",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch overdue loans": {
+      "main": [
+        [
+          {
+            "node": "Verify and split",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify and split": {
+      "main": [
+        [
+          {
+            "node": "Has loans?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has loans?": {
+      "main": [
+        [
+          {
+            "node": "Sign claim",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Sign claim": {
+      "main": [
+        [
+          {
+            "node": "Claim reminder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim reminder": {
+      "main": [
+        [
+          {
+            "node": "Send if claimed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send if claimed": {
+      "main": [
+        [
+          {
+            "node": "Sign reminder ack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign reminder ack": {
+      "main": [
+        [
+          {
+            "node": "Should write back?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Should write back?": {
+      "main": [
+        [
+          {
+            "node": "Write reminder",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC"
+  },
+  "pinData": {}
+}
